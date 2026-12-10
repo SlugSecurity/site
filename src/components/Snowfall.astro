@@ -1,49 +1,4 @@
----
-const count = 56
-const windLanes = 16
-const powderPerLane = 13
-const powder = Array.from({ length: windLanes * powderPerLane }, (_, index) => {
-	const duration = 17 + Math.random() * 10
-	const phase = (Math.floor(index / windLanes) + Math.random()) / powderPerLane
-	return {
-		'--wind-path': `var(--wind-${index % windLanes})`,
-		'--wind-duration': `${duration}s`,
-		'--wind-delay': `${-duration * phase}s`,
-		'--wind-opacity': 0.16 + Math.random() * 0.31,
-		'--powder-size': `${index % 7 ? 1 : 2}px`,
-	}
-})
-
-const flakes = Array.from({ length: count }, (_, index) => {
-	const depth = Math.random()
-	const fall = 52 - 26 * depth
-	const spin = 12 - 5 * depth
-	const flutter = 3 + Math.random() * 4
-	const direction = index % 4 < 2 ? 1 : -1
-	const drift = (12 + Math.random() * 26) * direction
-
-	return {
-		left: `${(100 * (index + Math.random())) / count}%`,
-		'--size': `${16 + Math.round(19 * depth)}px`,
-		'--brightness': 0.26 + 0.5 * depth,
-		'--fall': `${fall}s`,
-		'--fall-delay': `${-Math.random() * fall}s`,
-		'--spin': `${spin}s`,
-		'--spin-delay': `${-Math.random() * spin}s`,
-		'--crosswind': `${direction * (2.5 + 2 * depth)}vw`,
-		'--drift': `${drift}px`,
-		'--flutter': `${flutter}s`,
-		'--flutter-delay': `${-Math.random() * flutter * 2}s`,
-	}
-})
----
-
-<div id="snowfall" class="snowfall" aria-hidden="true">
-	<div class="snow-wind" data-lanes={windLanes}>
-		{powder.map(style => <span class="wind-powder" style={style}></span>)}
-	</div>
-	{flakes.map(style => <span class="flake" style={style}></span>)}
-</div>
+<canvas id="snowfall" class="snowfall" aria-hidden="true"></canvas>
 <button id="snow-toggle" class="btn btn-sm snow-toggle" type="button" hidden>Pause snow</button>
 
 <style>
@@ -57,134 +12,38 @@ const flakes = Array.from({ length: count }, (_, index) => {
 			display: block;
 			inset: 0;
 			z-index: -10;
-			overflow: hidden;
+			width: 100%;
+			height: 100%;
 			pointer-events: none;
+			image-rendering: pixelated;
 		}
 
-		.snow-toggle {
+		.snow-toggle:not([hidden]) {
 			display: inline-flex;
 			right: 0.75rem;
 			bottom: 0.75rem;
 			z-index: 2;
 			font-size: 0.75rem;
+			opacity: 0.2;
 		}
 
-		.flake {
-			position: absolute;
-			top: -40px;
-			width: var(--size);
-			aspect-ratio: 1;
-			overflow: hidden;
-			opacity: var(--brightness);
-			animation:
-				snow-fall var(--fall) linear var(--fall-delay) infinite,
-				snow-flutter var(--flutter) ease-in-out var(--flutter-delay) infinite alternate;
+		.snow-toggle:hover,
+		.snow-toggle:focus-visible {
+			opacity: 1;
 		}
-
-		.flake::before {
-			content: '';
-			display: block;
-			width: calc((var(--turn-frames) + 1) * 100%);
-			height: 100%;
-			background: var(--flake-image) left center / 100% 100% no-repeat;
-			image-rendering: pixelated;
-			animation: snow-tumble var(--spin) steps(var(--turn-frames)) var(--spin-delay) infinite;
-		}
-
-		.snowfall[data-paused] > *,
-		.snowfall[data-paused] .snow-wind > *,
-		.snowfall[data-paused] .flake::before {
-			animation-play-state: paused;
-		}
-	}
-
-	.snow-wind { display: none; }
-
-	@media (prefers-reduced-motion: no-preference) {
-		@supports (offset-path: path("M 0 0 L 1 1")) {
-			.snow-wind {
-				display: block;
-				position: absolute;
-				inset: 0;
-				overflow: hidden;
-			}
-
-			.wind-powder {
-				position: absolute;
-				top: 0;
-				left: 0;
-				width: var(--powder-size);
-				height: var(--powder-size);
-				background: #eef6ff;
-				opacity: 0;
-				offset-path: var(--wind-path);
-				offset-rotate: auto;
-				animation: wind-sweep var(--wind-duration) linear var(--wind-delay) infinite;
-			}
-
-			.wind-powder:nth-child(5n) {
-				box-shadow: -2px 0 rgb(238 246 255 / 0.42), -4px 1px rgb(238 246 255 / 0.19);
-			}
-		}
-	}
-
-	@media (max-width: 40rem) {
-		.flake:nth-of-type(even), .wind-powder:nth-of-type(3n) { display: none; }
-	}
-
-	@keyframes wind-sweep {
-		0% { opacity: 0; }
-		10%, 85% { opacity: var(--wind-opacity); }
-		100% { offset-distance: 100%; opacity: 0; }
-	}
-
-	@keyframes snow-fall {
-		from { translate: calc(-1 * var(--crosswind)) 0; }
-		to { translate: var(--crosswind) calc(100dvh + 80px); }
-	}
-
-	@keyframes snow-flutter {
-		from { transform: translate(calc(var(--drift) * -0.65), 13px); }
-		to { transform: translate(var(--drift), -13px); }
-	}
-
-	@keyframes snow-tumble {
-		to { translate: calc(-100% * var(--turn-frames) / (var(--turn-frames) + 1)) 0; }
 	}
 </style>
 
 <script>
-	const turnFrames = 80
+	const flakeCount = 56
+	const compactFlakeCount = 28
+	const spriteSize = 21
+	const turnFrames = 56
+	const frameInterval = 1000 / 60
+	const nearDepth = 0.65
+	const farDepth = 1.9
+	const maxCanvasPixels = 800_000
 	const bayer = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5]
-
-	function updateWindPaths(wind: HTMLElement, width: number, height: number) {
-		if (!width || !height) return
-		const lanes = Number(wind.dataset.lanes)
-		const scale = Math.min(width, height)
-		for (let lane = 0; lane < lanes; lane++) {
-			const upper = lane < lanes / 2
-			const direction = lane % 2 ? -1 : 1
-			const curl = direction * (upper ? 1 : -1)
-			const centerX = width * (upper ? 0.42 : 0.76)
-			const centerY = height * (upper ? 0.24 : 0.64)
-			const radius = scale * (0.065 + (Math.floor(lane / 2) % 4) * 0.023)
-			const reach = (Math.max(centerX, width - centerX) + 120) / radius
-			const point = (x: number, y: number) =>
-				`${Math.round(centerX + x * radius * direction)} ${Math.round(centerY + y * radius * curl)}`
-
-			// The paired streams enter from opposite sides and wind around the same center.
-			const path = [
-				`M ${point(-reach, -1.55)}`,
-				`C ${point(-reach * 0.56, -1.9)} ${point(-2.6, -0.8)} ${point(-0.9, -0.95)}`,
-				`C ${point(0, -1.04)} ${point(0.9, -0.97)} ${point(1, -0.32)}`,
-				`C ${point(1.14, 0.49)} ${point(0.14, 0.8)} ${point(-0.31, 0.37)}`,
-				`C ${point(-0.81, -0.11)} ${point(-0.3, -0.47)} ${point(0.25, -0.35)}`,
-				`C ${point(1.13, -0.16)} ${point(1.1, 0.53)} ${point(2.1, 0.82)}`,
-				`C ${point(3.5, 1.2)} ${point(reach * 0.58, 1.31)} ${point(reach, 0.74)}`,
-			].join(' ')
-			wind.style.setProperty(`--wind-${lane}`, `path("${path}")`)
-		}
-	}
 
 	function surfaceLight(x: number, y: number, z: number) {
 		const diffuse = Math.max(0, 0.45 * x - 0.6 * y + 0.66 * z)
@@ -222,7 +81,12 @@ const flakes = Array.from({ length: count }, (_, index) => {
 		}
 		ctx.stroke()
 
-		const pixels = ctx.getImageData(0, 0, size, size)
+		let pixels: ImageData
+		try {
+			pixels = ctx.getImageData(0, 0, size, size)
+		} catch {
+			return
+		}
 		return Array.from({ length: size * size }, (_, index) => {
 			const x = index % size
 			const y = Math.floor(index / size)
@@ -231,28 +95,42 @@ const flakes = Array.from({ length: count }, (_, index) => {
 		})
 	}
 
-	function createSnowflakeStrips(count: number) {
+	async function createSnowflakeAtlas(count: number, masks: Map<string, boolean[]>, canPrepare: () => boolean) {
+		// Let the page paint before warming the sprite cache.
+		await new Promise<void>(resolve => requestAnimationFrame(() => window.setTimeout(resolve, 0)))
+		if (!canPrepare()) return
+
 		const size = 17
 		const canvas = document.createElement('canvas')
 		canvas.width = canvas.height = size
 		const ctx = canvas.getContext('2d', { willReadFrequently: true })
-		if (!ctx) return
+		if (!ctx) return null
 
-		const masks = new Map<string, boolean[]>()
-		while (masks.size < count) {
+		for (let attempt = 0; masks.size < count && attempt < 2 * count; attempt++) {
 			const solid = drawSnowflakeMask(ctx, size)
+			if (!solid || !solid.includes(true) || !solid.includes(false)) return null
 			masks.set(solid.join(','), solid)
 		}
+		if (masks.size < count) return null
 		const variants = Array.from(masks.values())
 
-		const spriteSize = 21
 		const halfThickness = 1.8
-		canvas.width = spriteSize * (turnFrames + 1)
-		canvas.height = spriteSize
-		const atlas = ctx.createImageData(canvas.width, spriteSize * count)
+		const atlasCanvas = document.createElement('canvas')
+		atlasCanvas.width = spriteSize * turnFrames
+		atlasCanvas.height = spriteSize * count
+		const atlasContext = atlasCanvas.getContext('2d')
+		if (!atlasContext) return null
+		const atlas = atlasContext.createImageData(atlasCanvas.width, atlasCanvas.height)
 
-		for (let frame = 0; frame <= turnFrames; frame++) {
-			const angle = (frame % turnFrames) * (2 * Math.PI / turnFrames)
+		let deadline = performance.now() + 6
+		for (let frame = 0; frame < turnFrames; frame++) {
+			if (performance.now() >= deadline) {
+				await new Promise<void>(resolve => window.setTimeout(resolve, 0))
+				if (!canPrepare()) return
+				deadline = performance.now() + 6
+			}
+
+			const angle = frame * (2 * Math.PI / turnFrames)
 			const sin = Math.sin(angle)
 			const cos = Math.cos(angle)
 			const tilt = 1.9 * sin ** 3
@@ -285,7 +163,8 @@ const flakes = Array.from({ length: count }, (_, index) => {
 					const dither = (bayer[(y % 4) * 4 + x % 4] + 0.5) / 16
 					const faceShade = Math.min(255, 16 * Math.floor(faceTone / 16 + dither))
 					const sideShade = Math.min(255, 16 * Math.floor(sideTone / 16 + dither))
-					for (const [variant, solid] of variants.entries()) {
+					for (let variant = 0; variant < count; variant++) {
+						const solid = variants[variant]
 						for (let row = first; (last - row) * direction >= 0; row += direction) {
 							if (!solid[row * size + column]) continue
 
@@ -300,41 +179,203 @@ const flakes = Array.from({ length: count }, (_, index) => {
 			}
 		}
 
-		const strip = ctx.createImageData(canvas.width, spriteSize)
-		return variants.map((_, index) => {
-			const start = index * strip.data.length
-			strip.data.set(atlas.data.subarray(start, start + strip.data.length))
-			ctx.putImageData(strip, 0, 0)
-			return `url("${canvas.toDataURL()}")`
-		})
+		atlasContext.putImageData(atlas, 0, 0)
+		return atlasCanvas
 	}
 
-	const snowfall = document.getElementById('snowfall')
-	const toggle = document.querySelector<HTMLButtonElement>('#snow-toggle')
-	const motion = window.matchMedia('(prefers-reduced-motion: no-preference)')
+	type Particle = {
+		x: number
+		y: number
+		z: number
+		size: number
+		fall: number
+		turn: number
+		spin: number
+		sprite: number
+	}
 
-	function initializeSnowfall() {
-		if (!snowfall || !toggle || !motion.matches) return
-		const flakes = snowfall.querySelectorAll<HTMLElement>('.flake')
-		const strips = createSnowflakeStrips(flakes.length)
-		if (!strips) return
+	function wrap(value: number, bound: number) {
+		if (value > bound) return value - 2 * bound
+		if (value < -bound) return value + 2 * bound
+		return value
+	}
 
-		snowfall.style.setProperty('--turn-frames', String(turnFrames))
-		flakes.forEach((flake, index) => flake.style.setProperty('--flake-image', strips[index]))
-		snowfall.setAttribute('data-ready', '')
-		const wind = snowfall.querySelector<HTMLElement>('.snow-wind')
-		if (wind) {
-			new ResizeObserver(([entry]) => {
-				updateWindPaths(wind, entry.contentRect.width, entry.contentRect.height)
-			}).observe(wind)
+	function mountSnowfall(canvas: HTMLCanvasElement, toggle: HTMLButtonElement) {
+		const motion = window.matchMedia('(prefers-reduced-motion: no-preference)')
+		const masks = new Map<string, boolean[]>()
+		const flakes: Particle[] = []
+		const powder: Particle[] = []
+		const canPrepare = () => motion.matches && !document.hidden && !canvas.hasAttribute('data-paused')
+		let ctx: CanvasRenderingContext2D | undefined
+		let atlas: HTMLCanvasElement | undefined
+		let preparing = false
+		let atlasUnavailable = false
+		let animationFrame: number | undefined
+		let nextFrame = 0
+		let lastFrame = 0
+		let time = 0
+		let pixelRatio = 1
+		let viewWidth = 0
+		let viewHeight = 0
+
+		function fillParticles(particles: Particle[], count: number, isPowder: boolean) {
+			particles.length = Math.min(particles.length, count)
+			while (particles.length < count) {
+				const z = nearDepth + Math.random() * (farDepth - nearDepth)
+				particles.push({
+					x: (Math.random() - 0.5) * viewWidth * z,
+					y: (Math.random() - 0.5) * viewHeight * z,
+					z,
+					size: isPowder ? 0.8 + Math.random() * 1.5 : 20 + Math.random() * 8,
+					fall: isPowder ? 0.014 + Math.random() * 0.024 : 0.034 + Math.random() * 0.03,
+					turn: Math.random() * turnFrames,
+					spin: (Math.random() < 0.5 ? -1 : 1) * (4 + Math.random() * 5),
+					sprite: isPowder ? -1 : particles.length,
+				})
+			}
 		}
-		toggle.hidden = false
+
+		function paint(delta: number) {
+			if (!ctx || !atlas) return
+			const { width, height } = canvas
+			const unit = Math.min(width, height)
+			const margin = 26 * pixelRatio / unit
+			const gust = 0.85 + 0.25 * Math.sin(time * 0.59)
+			const depthRange = farDepth - nearDepth
+			ctx.clearRect(0, 0, width, height)
+			ctx.fillStyle = '#eef6ff'
+			for (const particles of [powder, flakes]) {
+				for (const p of particles) {
+					// Each wind component varies across its perpendicular plane.
+					const crosswind = Math.sin(6 * p.y + 2.7 * p.z - 0.48 * time)
+					const lift = Math.sin(4 * p.x - 2.2 * p.z + 0.63 * time)
+					const depthWind = Math.sin(3.4 * p.x + 4.8 * p.y - 0.37 * time)
+					p.x += delta * gust * 0.073 * crosswind
+					p.y += delta * (p.fall + gust * 0.045 * lift)
+					p.z += delta * gust * 0.22 * depthWind
+					if (p.z < nearDepth) p.z += depthRange
+					if (p.z > farDepth) p.z -= depthRange
+
+					p.x = wrap(p.x, (viewWidth / 2 + margin) * p.z)
+					p.y = wrap(p.y, (viewHeight / 2 + margin) * p.z)
+					const perspective = 1 / p.z
+					const x = width / 2 + unit * p.x * perspective
+					const y = height / 2 + unit * p.y * perspective
+					const size = Math.max(1, Math.round(p.size * perspective * pixelRatio))
+					const fade = Math.min(1, (p.z - nearDepth) / 0.17, (farDepth - p.z) / 0.22)
+					const isPowder = p.sprite === -1
+					ctx.globalAlpha = fade * (isPowder ? 0.12 + 0.16 * perspective : 0.26 + 0.32 * perspective)
+					const left = Math.round(x - size / 2)
+					const top = Math.round(y - size / 2)
+					if (isPowder) {
+						ctx.fillRect(left, top, size, size)
+					} else {
+						p.turn = (p.turn + delta * p.spin + turnFrames) % turnFrames
+						ctx.drawImage(atlas, Math.floor(p.turn) * spriteSize, p.sprite * spriteSize,
+							spriteSize, spriteSize, left, top, size, size)
+					}
+				}
+			}
+		}
+
+		function resize(count: number, powderCount: number) {
+			if (!ctx) return
+			const width = window.innerWidth
+			const height = window.innerHeight
+			if (!width || !height) return
+
+			pixelRatio = Math.min(1, Math.sqrt(maxCanvasPixels / (width * height)))
+			const bufferWidth = Math.max(1, Math.floor(width * pixelRatio))
+			const bufferHeight = Math.max(1, Math.floor(height * pixelRatio))
+			if (!viewWidth || canvas.width !== bufferWidth || canvas.height !== bufferHeight) {
+				canvas.width = bufferWidth
+				canvas.height = bufferHeight
+				ctx.imageSmoothingEnabled = false
+
+				const unit = Math.min(bufferWidth, bufferHeight)
+				const nextWidth = bufferWidth / unit
+				const nextHeight = bufferHeight / unit
+				for (const particles of [powder, flakes]) {
+					for (const p of particles) {
+						p.x *= nextWidth / viewWidth
+						p.y *= nextHeight / viewHeight
+					}
+				}
+				viewWidth = nextWidth
+				viewHeight = nextHeight
+			} else if (flakes.length === count && powder.length === powderCount) {
+				return
+			}
+			fillParticles(flakes, count, false)
+			fillParticles(powder, powderCount, true)
+			paint(0)
+		}
+
+		function animate(now: number) {
+			animationFrame = requestAnimationFrame(animate)
+			if (now < nextFrame - 0.5) return
+			const delta = lastFrame ? Math.min(now - lastFrame, 50) / 1000 : 0
+			time += delta
+			lastFrame = now
+			nextFrame = !nextFrame || nextFrame + frameInterval <= now ? now + frameInterval : nextFrame + frameInterval
+			paint(delta)
+		}
+
+		async function prepareAtlas(count: number) {
+			preparing = true
+			const prepared = await createSnowflakeAtlas(count, masks, canPrepare)
+			preparing = false
+			if (prepared === null) atlasUnavailable = true
+			if (!prepared) return
+			atlas = prepared
+			syncPlayback()
+		}
+
+		function syncPlayback() {
+			const enabled = motion.matches
+			const paused = canvas.hasAttribute('data-paused')
+			if (!enabled) {
+				canvas.removeAttribute('data-ready')
+				toggle.hidden = true
+			}
+
+			if (!enabled || document.hidden || paused) {
+				if (animationFrame !== undefined) cancelAnimationFrame(animationFrame)
+				animationFrame = undefined
+				if (!enabled || document.hidden) return
+			}
+
+			ctx ??= canvas.getContext('2d') ?? undefined
+			if (!ctx) return
+			const compact = window.innerWidth <= 640
+			const count = compact ? compactFlakeCount : flakeCount
+			if (!paused && !preparing && !atlasUnavailable && (!atlas || atlas.height < count * spriteSize)) {
+				void prepareAtlas(count)
+			}
+			if (!atlas) return
+			if (paused) resize(flakes.length, powder.length)
+			else resize(Math.min(count, atlas.height / spriteSize), compact ? 76 : 144)
+			canvas.toggleAttribute('data-ready', true)
+			toggle.hidden = false
+
+			if (animationFrame === undefined && !paused) {
+				lastFrame = nextFrame = 0
+				animationFrame = requestAnimationFrame(animate)
+			}
+		}
+
 		toggle.addEventListener('click', () => {
-			const paused = snowfall.toggleAttribute('data-paused')
+			const paused = canvas.toggleAttribute('data-paused')
 			toggle.textContent = paused ? 'Resume snow' : 'Pause snow'
+			syncPlayback()
 		})
+		motion.addEventListener('change', syncPlayback)
+		document.addEventListener('visibilitychange', syncPlayback)
+		window.addEventListener('resize', syncPlayback)
+		syncPlayback()
 	}
 
-	if (motion.matches) initializeSnowfall()
-	else motion.addEventListener('change', initializeSnowfall, { once: true })
+	const snowfall = document.querySelector<HTMLCanvasElement>('#snowfall')
+	const toggle = document.querySelector<HTMLButtonElement>('#snow-toggle')
+	if (snowfall && toggle) mountSnowfall(snowfall, toggle)
 </script>
