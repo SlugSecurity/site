@@ -24,7 +24,7 @@
 			bottom: 0.75rem;
 			z-index: 2;
 			font-size: 0.75rem;
-			opacity: 0.2;
+			opacity: 0.35;
 		}
 
 		.snow-toggle:hover,
@@ -40,8 +40,8 @@
 	const spriteSize = 21
 	const turnFrames = 56
 	const frameInterval = 1000 / 60
-	const nearDepth = 0.65
-	const farDepth = 1.9
+	const centerDepth = 1.15
+	const depthRadius = 0.32
 	const maxCanvasPixels = 800_000
 	const bayer = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5]
 
@@ -221,7 +221,7 @@
 		function fillParticles(particles: Particle[], count: number, isPowder: boolean) {
 			particles.length = Math.min(particles.length, count)
 			while (particles.length < count) {
-				const z = nearDepth + Math.random() * (farDepth - nearDepth)
+				const z = centerDepth + (2 * Math.random() - 1) * depthRadius
 				particles.push({
 					x: (Math.random() - 0.5) * viewWidth * z,
 					y: (Math.random() - 0.5) * viewHeight * z,
@@ -239,9 +239,7 @@
 			if (!ctx || !atlas) return
 			const { width, height } = canvas
 			const unit = Math.min(width, height)
-			const margin = 26 * pixelRatio / unit
 			const gust = 0.85 + 0.25 * Math.sin(time * 0.59)
-			const depthRange = farDepth - nearDepth
 			ctx.clearRect(0, 0, width, height)
 			ctx.fillStyle = '#eef6ff'
 			for (const particles of [powder, flakes]) {
@@ -250,21 +248,20 @@
 					const crosswind = Math.sin(6 * p.y + 2.7 * p.z - 0.48 * time)
 					const lift = Math.sin(4 * p.x - 2.2 * p.z + 0.63 * time)
 					const depthWind = Math.sin(3.4 * p.x + 4.8 * p.y - 0.37 * time)
+					const targetDepth = centerDepth + depthRadius * depthWind
 					p.x += delta * gust * 0.073 * crosswind
 					p.y += delta * (p.fall + gust * 0.045 * lift)
-					p.z += delta * gust * 0.22 * depthWind
-					if (p.z < nearDepth) p.z += depthRange
-					if (p.z > farDepth) p.z -= depthRange
+					p.z += delta * gust * 0.6 * (targetDepth - p.z)
 
+					const perspective = 1 / p.z
+					const size = Math.max(1, Math.round(p.size * perspective * pixelRatio))
+					const margin = (size / 2 + 1) / unit
 					p.x = wrap(p.x, (viewWidth / 2 + margin) * p.z)
 					p.y = wrap(p.y, (viewHeight / 2 + margin) * p.z)
-					const perspective = 1 / p.z
 					const x = width / 2 + unit * p.x * perspective
 					const y = height / 2 + unit * p.y * perspective
-					const size = Math.max(1, Math.round(p.size * perspective * pixelRatio))
-					const fade = Math.min(1, (p.z - nearDepth) / 0.17, (farDepth - p.z) / 0.22)
 					const isPowder = p.sprite === -1
-					ctx.globalAlpha = fade * (isPowder ? 0.12 + 0.16 * perspective : 0.26 + 0.32 * perspective)
+					ctx.globalAlpha = isPowder ? 0.12 + 0.16 * perspective : 0.26 + 0.32 * perspective
 					const left = Math.round(x - size / 2)
 					const top = Math.round(y - size / 2)
 					if (isPowder) {
