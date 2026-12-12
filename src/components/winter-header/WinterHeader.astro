@@ -1,0 +1,895 @@
+---
+import friends from './friends.png'
+import atlas from './sprites.png'
+---
+
+<canvas class="winter-stage" data-atlas={atlas.src} data-friends={friends.src} aria-hidden="true"></canvas>
+
+<style>
+	.winter-stage {
+		position: absolute;
+		inset: 0 0 auto;
+		inline-size: 100%;
+		block-size: var(--nav-row-height, 64px);
+		pointer-events: none;
+		image-rendering: pixelated;
+	}
+</style>
+
+<script>
+	const sprites = {
+		friends: { x: 0, y: 0, width: 48, height: 42, columns: 8 },
+		ori: { x: 0, y: 210, width: 48, height: 26, columns: 8 },
+		snake: { x: 0, y: 262, width: 36, height: 48, columns: 8 },
+		sleigh: { x: 0, y: 310, width: 54, height: 48, columns: 7 },
+		actors: { x: 0, y: 0, width: 88, height: 64, columns: 12 },
+		village: { x: 0, y: 1794, width: 152, height: 59, columns: 1 },
+		ledge: { x: 0, y: 1855, width: 49, height: 13, columns: 3 },
+		snowman: { x: 153, y: 1794, width: 36, height: 41, columns: 4 },
+		fire: { x: 153, y: 1837, width: 24, height: 22, columns: 8 },
+		details: { x: 734, y: 1794, width: 16, height: 12, columns: 8 },
+		novelties: { x: 348, y: 1794, width: 48, height: 28, columns: 8 },
+	}
+	const { width: tileWidth } = sprites.actors
+	const fireFrames = sprites.fire.columns
+	const villageFloor = 56
+	const star = [27, 4]
+	const bank = [[38, 1], [47, 4], [58, 3], [66, 4], [77, 3], [86, 7], [94, 8], [103, 11], [112, 13], [123, 13], [131, 11], [139, 8], [144, 5], [151, 2]]
+	const fireAnchor = [11, 55]
+	const fireOrigin = [12, 19]
+	const snowmanFloor = 38
+	const colors = { cream: 'f8eeb9', white: 'e5ffe6', frost: '9ec7d5', ice: '8eb4bd', snow: 'd8f2f1' }
+	const shots = [
+		{ from: 0, release: 3.49, arrival: 4.05, arc: 16 },
+		{ from: 1, release: 4.55, arrival: 5.15, arc: 22 },
+		{ from: 0, release: 6.72, arrival: 7.40, arc: 27 },
+		{ from: 1, release: 6.87, arrival: 7.51, arc: 22 },
+	]
+	const runStart = 8.72
+	const jumps = [
+		{ takeoff: 8.90, land: 9.39, distance: 0.35, height: 5, width: 0.50 },
+		{ takeoff: 9.57, land: 10.08, distance: 0.68, height: 11, width: 0.58 },
+		{ takeoff: 10.18, land: 10.76, distance: 1, height: 3, width: 0.44 },
+	]
+	const landings = [1.80, 2.95, 5.82, ...jumps.map(jump => jump.land), 11.28]
+	const starFlashes = [21, 95, 158, 233]
+	const mix = (from: number, to: number, progress: number) => from + (to - from) * progress
+	const clamp = (value: number) => Math.max(0, Math.min(1, value))
+	const ease = (p: number) => p * p * (3 - 2 * p)
+	const handReach = [13, 14]
+	const handRise = [18, 23]
+	const apex = 4
+
+	type SpriteStrip = { x: number; y: number; width: number; height: number; columns: number }
+
+	function drawSprite(stage: CanvasRenderingContext2D, image: CanvasImageSource, strip: SpriteStrip,
+		index: number, x: number, y: number, width = strip.width, height = strip.height) {
+		stage.drawImage(image,
+			strip.x + index % strip.columns * strip.width, strip.y + Math.floor(index / strip.columns) * strip.height,
+			strip.width, strip.height, x, y, width, height)
+	}
+
+	async function loadImage(src: string) {
+		const image = new Image()
+		image.src = src
+		await image.decode()
+		return image
+	}
+
+	async function mountWinterStage(canvas: HTMLCanvasElement) {
+		const stage = canvas.getContext('2d')
+		const header = canvas.closest('header')
+		const brand = header?.querySelector('.nav-brand')
+		const logo = header?.querySelector('.nav-brand img')
+		const wordmark = header?.querySelector('.nav-brand .brand')
+		const desktop = header?.querySelector('.nav-desktop')
+		const menu = header?.querySelector('#nav-toggle')
+		const snowfall = document.getElementById('snowfall')
+		const { atlas: src, friends } = canvas.dataset
+		if (!stage || !brand || !logo || !wordmark || !desktop || !menu || !src || !friends) return
+		const [image, art] = await Promise.all([loadImage(src), loadImage(friends)])
+		const { fps, x: tracks, lift: spriteLift, steps, tiles, bounds: bodyBounds } = poses
+		const frames = tracks[0].length
+
+		const motion = matchMedia('(prefers-reduced-motion: no-preference)')
+		let frame = 0
+		let elapsed = 0
+		let previous = 0
+		let request = 0
+		let floor = 0
+		let limit = 0
+		let logoBox: DOMRect
+		let wordBox: DOMRect
+		let cover = false
+		let scale = 1
+		let starts = [0, 0]
+		let ends = [0, 0]
+		let villageX = 0
+		let villageScale = 1
+		let runway = 0
+		let throwStances = [0, 0]
+		let throwHeight = 0
+		let scenery: HTMLCanvasElement
+		let cast: ReturnType<typeof placeCast>
+		let details: DetailLayout
+
+		function stamp(index: number, x: number, y: number, size = 1) {
+			drawSprite(stage!, image, sprites.actors, index, Math.round(x - tileWidth / 2 * size), Math.round(y - 62 * size),
+				tileWidth * size, sprites.actors.height * size)
+		}
+
+		function bankHeight(x: number) {
+			if (!villageScale) return 0
+			const localX = (x - villageX) / villageScale
+			const i = bank.findIndex(([offset]) => offset >= localX)
+			if (i <= 0) return 0
+			const [left, low] = bank[i - 1]
+			const [right, high] = bank[i]
+			return mix(low, high, (localX - left) / (right - left)) * villageScale
+		}
+
+		function handHeight(side: number, at: number) {
+			const lift = spriteLift[side][at] / 10
+			return (handRise[side] + lift) * scale
+		}
+
+		function actorPath(side: number, at: number) {
+			const time = at / fps
+			const progress = tracks[side][at % frames] / 1000
+			const x = mix(starts[side], ends[side], progress)
+			const footwork = side === 1 ? steps[at % frames] * scale : 0
+			const ground = side === 0 ? bankHeight(x) : Math.max(0, 3 * (1 - progress))
+
+			if (cover && time > 2.54 && time < 7.93) {
+				const setup = ease(clamp((time - 2.54) / 0.7)) * ease(clamp((7.93 - time) / 0.32))
+				const hop = Math.max(...shots.map(shot => {
+					const beat = shot.from === side ? shot.release : shot.arrival
+					return Math.max(0, 1 - ((time - beat) / 0.34) ** 2)
+				}))
+				const reach = floor - throwHeight - handHeight(side, at)
+				const stance = mix(x, throwStances[side], setup) + footwork
+				const surface = side === 0 ? bankHeight(stance) : ground
+				return { x: stance, lift: mix(surface, Math.max(surface, reach), hop) }
+			}
+
+			if (side === 0 || time < 7.93) {
+				const nextX = side === 0 ? x : Math.max(ends[0] + 32 * scale, x + footwork)
+				return { x: nextX, lift: ground }
+			}
+			if (time < runStart) {
+				const p = clamp((time - 7.93) / (runStart - 7.93))
+				const last = Math.floor(7.93 * fps)
+				const before = Math.max(ends[0] + 32 * scale, mix(starts[side], ends[side], tracks[side][last] / 1000) + steps[last] * scale)
+				return { x: mix(before, runway, ease(p)), lift: 0 }
+			}
+
+			let distance = 0
+			let lift = 0
+			for (const jump of jumps) {
+				if (time < jump.takeoff) break
+				const p = clamp((time - jump.takeoff) / (jump.land - jump.takeoff))
+				distance = mix(distance, jump.distance, p)
+				lift = mix(lift, jump.height, p)
+				if (time < jump.land) break
+			}
+			return { x: mix(runway, starts[side], distance) + footwork, lift }
+		}
+
+		function actorPose(side: number, at: number) {
+			const pose = actorPath(side, at)
+			if (side === 0) return pose
+
+			// Fit the opaque sprite, including its hair, inside the space beside the wordmark.
+			const [left, top, right, bottom] = bodyBounds[at]
+			const minX = wordBox.right + 4 - Math.floor(left * scale)
+			const maxX = limit - 2 - Math.ceil(right * scale)
+			const minY = 1 - Math.floor(top * scale)
+			const maxY = canvas.height - 1 - Math.ceil(bottom * scale)
+			const y = Math.max(minY, Math.min(floor - pose.lift, maxY))
+			return { x: Math.max(minX, Math.min(pose.x, maxX)), lift: floor - y }
+		}
+
+		function grain(x: number, y: number, color: string, size = 1) {
+			stage!.fillStyle = color
+			stage!.fillRect(Math.round(x), Math.round(y), size, size)
+		}
+
+		function sparkle(x: number, y: number, radius: number, color: string) {
+			grain(x, y - radius, color)
+			grain(x + radius, y, color)
+			grain(x, y + radius, color)
+			grain(x - radius, y, color)
+		}
+
+		function shotAt(time: number, shot: typeof shots[number]) {
+			const age = time - shot.release
+			const duration = shot.arrival - shot.release
+			if (age < 0 || age > duration + 0.33) return
+
+			const recipient = 1 - shot.from
+			const launchFrame = Math.round(shot.release * fps)
+			const catchFrame = Math.round(shot.arrival * fps)
+			const from = actorPose(shot.from, launchFrame)
+			const to = actorPose(recipient, catchFrame)
+			const direction = Math.sign(to.x - from.x)
+			const x0 = from.x + direction * handReach[shot.from] * scale
+			const x1 = to.x - direction * (recipient ? 9 : 8) * scale
+			const y0 = cover ? throwHeight : floor - from.lift - handHeight(shot.from, launchFrame)
+			const y1 = cover ? throwHeight : floor - to.lift - handHeight(recipient, catchFrame)
+			const crest = cover ? apex : Math.max(apex, Math.min(y0, y1) - shot.arc * scale * 0.62)
+			const rise = Math.sqrt(y0 - crest)
+			const fall = Math.sqrt(y1 - crest)
+
+			function heightAt(p: number) {
+				return crest + mix(-rise, fall, p) ** 2
+			}
+
+			if (age <= duration) {
+				const p = age / duration
+				const x = mix(x0, x1, p)
+				const y = heightAt(p)
+				for (let i = 3; i > 0; i--) {
+					const behind = p - i * 0.025
+					if (behind >= 0) grain(mix(x0, x1, behind), heightAt(behind) + 1, i === 1 ? '#afc4c8' : '#78959b')
+				}
+				grain(x - 2, y - 2, '#86abc7', 5)
+				grain(x - 2, y - 3, '#d6f3ff', 4)
+				grain(x - 3, y - 1, '#d6f3ff', 3)
+				grain(x - 2, y - 2, '#fffdee', 3)
+				return
+			}
+
+			const p = (age - duration) / 0.33
+			for (let i = 0; i < 12; i++) {
+				const angle = i * Math.PI / 6
+				const radius = (2 * p - p * p) * (6 + i % 3 * 4)
+				grain(x1 + Math.cos(angle) * radius, y1 - Math.sin(angle) * radius + p * p * 4,
+					p < 0.5 ? '#e2f1ed' : '#78959b', p < 0.4 ? 2 : 1)
+			}
+		}
+
+		function paint(at: number) {
+			stage!.clearRect(0, 0, canvas.width, canvas.height)
+			stage!.imageSmoothingEnabled = false
+
+			stage!.drawImage(scenery, 0, 0)
+			// Sparse, looping flurries share the same clock as the actors.
+			for (let i = 0; i < canvas.width / 8; i++) {
+				const p = (i * 71 + at * (i % 2 + 1)) % frames / frames
+				const x = i * 8 + 10 * Math.sin(p * Math.PI * 2 + i)
+				const y = p * canvas.height
+				if (y < 8 || x < logoBox.left - 3 || (x > wordBox.right + 3 && x < details.sceneRight) || x > details.gutterStart) {
+					grain(x, y, i % 3 ? '#738eaa' : '#e1fbff')
+					if (i % 12 === 0) sparkle(x, y, 1, '#9ec7d5')
+				}
+			}
+			// Leave the actual brand and all nav controls clear of the artwork.
+			stage!.save()
+			stage!.beginPath()
+			stage!.rect(0, 0, limit, canvas.height)
+			stage!.clip()
+			stage!.beginPath()
+			stage!.rect(0, 0, limit, canvas.height)
+			for (const box of [logoBox, wordBox]) stage!.rect(box.left - 2, box.top - 2, box.width + 4, box.height + 4)
+			stage!.clip('evenodd')
+
+			if (villageScale > 0) {
+				const villageY = Math.round(floor - villageFloor * villageScale)
+				drawSprite(stage!, image, sprites.village, 0, Math.round(villageX), villageY,
+					Math.round(sprites.village.width * villageScale), Math.round(sprites.village.height * villageScale))
+				const fireFrame = Math.floor(at / 3) % fireFrames
+				drawSprite(stage!, image, sprites.fire, fireFrame,
+					Math.round(villageX + (fireAnchor[0] - fireOrigin[0]) * villageScale),
+					Math.round(villageY + (fireAnchor[1] - fireOrigin[1]) * villageScale),
+					Math.round(sprites.fire.width * villageScale), Math.round(sprites.fire.height * villageScale))
+				const flash = starFlashes.find(start => at >= start && at < start + 7)
+				if (flash !== undefined) {
+					const radius = (at < flash + 2 || at > flash + 4 ? 6 : 8) * villageScale
+					sparkle(villageX + star[0] * villageScale, villageY + star[1] * villageScale, radius, '#' + colors.cream)
+				}
+				for (const [start, x, y] of [[57, 98, 50], [185, 123, 51]]) {
+					if (at >= start && at < start + 4) {
+						const sparkX = villageX + x * villageScale
+						const sparkY = villageY + y * villageScale
+						grain(sparkX, sparkY, '#' + colors.white)
+						if (at >= start + 1 && at < start + 3) sparkle(sparkX, sparkY, 1, '#' + colors.frost)
+					}
+				}
+			}
+			if (cover || limit - wordBox.right > 220) {
+				const x = cover ? wordBox.right + 3 : wordBox.right + (villageScale ? 148 : 66)
+				const wave = Math.floor(at / 4) % 24
+				drawSprite(stage!, image, sprites.snowman, wave < 8 ? wave % 4 : 0, Math.round(x), floor - snowmanFloor)
+			}
+			const runwayWidth = starts[1] - runway
+			for (const [index, jump] of jumps.entries()) {
+				const atX = mix(runway, starts[1], jump.distance)
+				const padWidth = Math.max(24, Math.min(44, Math.round(runwayWidth * jump.width * 1.4)))
+				drawSprite(stage!, image, sprites.ledge, index, Math.round(atX - padWidth / 2),
+					floor - jump.height, padWidth, jump.height + 2)
+			}
+			const time = at / fps
+			for (const landing of landings) {
+				const age = time - landing
+				if (age < 0 || age >= 0.30) continue
+				const contact = actorPose(1, Math.ceil(landing * fps))
+				const direction = landing < 7 ? -1 : 1
+				for (let i = 0; i < 5; i++) {
+					const drift = (i % 2 ? -1 : 0.67) * direction * (i * 2 + age * (19 + i * 4))
+					const rise = Math.max(0, age * (23 + i % 4 * 21) - 190 * age * age)
+					if (rise > 0) grain(contact.x + drift, floor - contact.lift - 1 - rise,
+						'#' + (i % 3 ? colors.ice : colors.snow), i % 4 === 0 ? 2 : 1)
+				}
+			}
+			for (let side = 0; side < tracks.length; side++) {
+				const pose = actorPose(side, at)
+				const y = floor - pose.lift
+				if (side === 0) {
+					const surface = bankHeight(pose.x)
+					const radius = Math.max(3, Math.floor(13 * scale - (pose.lift - surface + spriteLift[0][at] / 10) / 4))
+					for (let dx = -radius; dx <= radius; dx++) {
+						const height = bankHeight(pose.x + dx)
+						grain(pose.x + dx, floor - height, '#436280')
+					}
+				}
+				stamp(tiles[side * frames + at], pose.x, y, scale)
+			}
+
+			for (const shot of shots) shotAt(time, shot)
+			stage!.restore()
+			// Rest on the igloo or, when the whole fight is beside the brand, atop the wordmark.
+			if (cover || villageScale >= 0.8) {
+				drawOri(stage!, art, villageX + 60 * villageScale, floor - 34 * villageScale, at)
+			} else {
+				drawOri(stage!, art, wordBox.left + wordBox.width * 0.47, canvas.height / 2 - 13, at)
+			}
+			drawHeaderDetails(stage!, image, details, time)
+			drawArrival(stage!, art, cast, floor - 2, at)
+			if (cast.friendsWidth) drawFriends(stage!, art, cast.friendsLeft, cast.friendsWidth, floor - 2, at)
+		}
+
+		function fit() {
+			const bounds = canvas.getBoundingClientRect()
+			const local = (element: Element) => {
+				const rect = element.getBoundingClientRect()
+				return new DOMRect(rect.left - bounds.left, rect.top - bounds.top, rect.width, rect.height)
+			}
+			canvas.width = Math.max(1, Math.round(bounds.width))
+			canvas.height = Math.max(1, Math.round(bounds.height))
+			floor = canvas.height - 1
+			logoBox = local(logo!)
+			wordBox = local(wordmark!)
+			const compact = !desktop!.getClientRects().length
+			const action = local(compact ? menu! : desktop!)
+			const sceneRight = Math.floor(action.left) - 9
+			const gutter = canvas.width - Math.ceil(action.right) - 3
+			const space = Math.round(sceneRight - wordBox.right)
+			cast = placeCast(compact, compact ? space : gutter, compact ? sceneRight : canvas.width, logoBox.left)
+			limit = Math.max(wordBox.right, compact ? cast.left : sceneRight)
+			scenery = drawLandscape(canvas.width, canvas.height, art, [local(brand!), action])
+			const rightSpace = limit - wordBox.right
+			scale = clamp(rightSpace / 116)
+			throwStances = [logoBox.left - 68, limit - 40]
+			const launch = throwStances[0] + handReach[0]
+			const catchX = throwStances[1] - handReach[1]
+			const span = catchX - launch
+			const left = (Math.min(logoBox.left, wordBox.left) - 6 - launch) / span
+			const right = (Math.max(logoBox.right, wordBox.right) + 6 - launch) / span
+			const ceiling = Math.min(logoBox.top, wordBox.top) - 7
+			// A parabola with level endpoints has its highest obstruction risk at the two edges.
+			const factor = Math.max((2 * left - 1) ** 2, (2 * right - 1) ** 2)
+			throwHeight = Math.floor(Math.min(27, apex + (ceiling - apex) / factor))
+			cover = logoBox.left >= 125 && rightSpace >= 113 && left > 0 && right < 1 && throwHeight >= 18
+			if (cover) {
+				villageX = Math.max(2, logoBox.left - 166)
+				villageScale = Math.min(1, (logoBox.left - villageX - 12) / sprites.village.width)
+				starts = [Math.max(logoBox.left - 71, villageX + 101 * villageScale), limit - 36]
+				ends = [logoBox.left - 36, wordBox.right + 68]
+				runway = wordBox.right + 49
+			} else {
+				villageScale = compact ? (rightSpace > 240 ? 0.92 : 0) : Math.min(1, (logoBox.left - 7) / sprites.village.width)
+				if (villageScale < 0.43 || cast.split) villageScale = 0
+				villageX = compact ? wordBox.right + 5 : 2
+				const slugStart = compact && villageScale ? villageX + 98 : wordBox.right + 21 * scale + 5
+				starts = [slugStart, limit - 32 * scale]
+				const distance = Math.max(0, starts[1] - starts[0])
+				const travel = Math.max(0, (distance - 65 * scale) * 0.5)
+				ends = [starts[0] + Math.min(35, travel), starts[1] - Math.min(70, travel)]
+				runway = Math.max(ends[0] + 24, ends[1] - 22)
+			}
+			const rail = compact ? local(brand!) : action
+			const controls = compact ? [brand!, menu!] : Array.from(desktop!.querySelectorAll('a'))
+			details = {
+				floor, compact, propsLeft: cast.propsLeft, propsWidth: cast.propsWidth,
+				left: Math.ceil(rail.left), right: Math.floor(rail.right),
+				railTop: Math.ceil(Math.max(...controls.map(control => local(control).bottom))) + 1,
+				gutterStart: Math.ceil(action.right) + 3,
+				sceneLeft: villageX, sceneRight,
+			}
+			paint(motion.matches ? frame : 0)
+		}
+
+		function tick(now: number) {
+			if (previous) elapsed += Math.min(now - previous, 100)
+			previous = now
+			const next = Math.floor(elapsed * fps / 1000) % frames
+			if (next !== frame) {
+				frame = next
+				paint(frame)
+			}
+			request = requestAnimationFrame(tick)
+		}
+
+		function sync() {
+			const play = motion.matches && !document.hidden && snowfall?.hasAttribute('data-ready') &&
+				!snowfall.hasAttribute('data-paused')
+			if (play && !request) request = requestAnimationFrame(tick)
+			if (!play) {
+				cancelAnimationFrame(request)
+				request = 0
+				previous = 0
+				if (!motion.matches) paint(0)
+			}
+		}
+
+		fit()
+		const resize = new ResizeObserver(fit)
+		for (const element of [canvas, logo, wordmark, desktop, menu]) resize.observe(element)
+		void document.fonts.ready.then(fit)
+		motion.addEventListener('change', sync)
+		document.addEventListener('visibilitychange', sync)
+		if (snowfall) new MutationObserver(sync).observe(snowfall, { attributes: true, attributeFilter: ['data-ready', 'data-paused'] })
+		sync()
+	}
+
+	// The distant tree line dips below the brand and navigation. Cache it at layout time.
+	function drawLandscape(width: number, height: number, art: HTMLImageElement, clearings: DOMRect[]) {
+		const scenery = document.createElement('canvas')
+		scenery.width = width
+		scenery.height = height
+		const ctx = scenery.getContext('2d')!
+		for (let x = 0; x < width; x += art.width) {
+			ctx.drawImage(art, 0, 126, art.width, 64, x, height - 64, art.width, 64)
+		}
+		ctx.globalCompositeOperation = 'destination-out'
+		for (const box of clearings) {
+			// Feather the ends in pixel steps so the forest fades out behind each control.
+			for (let dx = 0; dx < 46; dx += 2) {
+				ctx.globalAlpha = 0.76 * (1 - dx / 46)
+				ctx.fillRect(Math.floor(box.left) - dx - 2, 0, 2, height)
+				ctx.fillRect(Math.ceil(box.right) + dx, 0, 2, height)
+			}
+			ctx.globalAlpha = 0.76
+			ctx.fillRect(Math.floor(box.left), 0, Math.ceil(box.right) - Math.floor(box.left), height)
+		}
+		ctx.globalAlpha = 1
+		ctx.globalCompositeOperation = 'source-over'
+		for (let x = 0; x < width; x += art.width) {
+			ctx.drawImage(art, 0, 190, art.width, 10, x, height - 10, art.width, 10)
+		}
+		return scenery
+	}
+
+	// Ori dozes on folded paws, pricks an ear and looks up as the light approaches.
+	const oriPoses = [
+		2, 2, 2, 3, 3, 3, 4, 5, 4, 3, 3, 2,
+		2, 2, 2, 3, 3, 3, 3, 3, 2, 2, 2, 2,
+		2, 2, 2, 3, 3, 3, 3, 3, 2, 2, 2, 2,
+		2, 2, 2, 6, 7, 8, 9, 10, 10, 11, 12, 12,
+		12, 12, 13, 14, 14, 0, 0, 0, 15, 1, 2, 2,
+		2, 2, 3, 3, 3, 3, 3, 2, 2, 2, 2, 2,
+	]
+	function drawOri(ctx: CanvasRenderingContext2D, art: HTMLImageElement, x: number, y: number, at: number) {
+		const pose = oriPoses[Math.floor(at / 4)]
+		drawSprite(ctx, art, sprites.ori, pose, Math.round(x - 24), Math.round(y - 19))
+
+		const phase = at * Math.PI / 144
+		const approach = ease(clamp((at - 118) / 54)) * ease(clamp((228 - at) / 40))
+		const lightX = Math.round(x + mix(26 + 3 * Math.sin(phase), 21, approach))
+		const lightY = Math.round(y - mix(14 + 3 * Math.cos(phase * 2), 10, approach))
+		ctx.fillStyle = '#35baff38'
+		ctx.fillRect(lightX - 3, lightY - 2, 7, 5)
+		ctx.fillRect(lightX - 2, lightY - 3, 5, 7)
+		ctx.fillStyle = '#62eaff'
+		ctx.fillRect(lightX - 1, lightY - 1, 3, 3)
+		ctx.fillStyle = '#fff'
+		ctx.fillRect(lightX, lightY, 1, 1)
+		if (at >= 174 && at < 182) {
+			const radius = 2 + Math.floor((at - 174) / 2)
+			ctx.fillRect(lightX - radius, lightY, 1, 1)
+			ctx.fillRect(lightX + radius, lightY, 1, 1)
+			ctx.fillRect(lightX, lightY - radius, 1, 1)
+			ctx.fillRect(lightX, lightY + radius, 1, 1)
+		}
+	}
+
+	// Reserve a clear runway for the snowball fight. Only split the pair when the
+	// desktop links leave two narrow margins instead of one usable stage.
+	function placeCast(compact: boolean, space: number, right: number, brandLeft: number) {
+		const split = !compact && space < 80
+		let available = Math.max(0, space)
+		let propsWidth = 0
+		if (compact) {
+			const pair = Math.max(86, Math.min(170, space - 120))
+			const group = Math.max(pair, Math.floor(space * 0.45))
+			available = Math.max(0, Math.min(276, group, space - 76))
+			if (space >= 600) propsWidth = Math.min(180, space - 535)
+		} else if (space >= 284) {
+			propsWidth = Math.min(94, Math.floor(space * 0.19))
+			available -= propsWidth
+		}
+		const friendsWidth = available >= 164 ? Math.min(222, Math.floor(available * 0.51)) : 0
+		const friendsLeft = right - friendsWidth
+		const pairWidth = available - friendsWidth
+		const left = right - available - propsWidth
+		const size = Math.min(1, pairWidth / (split ? 54 : 90))
+		const snakeX = split ? brandLeft / 2 : friendsLeft - pairWidth * 0.79
+		const sleighX = friendsLeft - pairWidth * (split ? 0.5 : 0.29)
+		return { left, propsLeft: left, propsWidth, friendsLeft, friendsWidth, snakeX, sleighX, size, split }
+	}
+
+	function drawArrival(ctx: CanvasRenderingContext2D, art: HTMLImageElement, cast: ReturnType<typeof placeCast>, floor: number, at: number) {
+		const { size, snakeX, sleighX } = cast
+		if (size < 0.5) return
+		const px = (n: number) => Math.round(n * size)
+		const beat = at % 144
+		const flight = ease(clamp((beat - 20) / 26)) * ease(clamp((118 - beat) / 25))
+		const lift = flight * (13 + 2 * Math.sin((beat - 40) * Math.PI / 24))
+		const x = Math.round(sleighX)
+		const y = floor - px(lift)
+		const wave = [2, 3, 4, 5, 6, 3, 4, 5, 4, 3, 2][Math.floor((beat - 28) / 4)]
+		const santa = wave ?? (beat === 16 || beat === 17 ? 2 : Math.floor((beat + 5) / 12) % 2)
+		const crouch = Math.min(beat - 27, 108 - beat)
+		const snake = crouch < 0 ? (beat === 11 || beat === 12 ? 7 : Math.floor((beat + 3) / 9) % 2)
+			: crouch < 3 ? 2 : crouch < 6 ? 3 : 4 + Math.floor(beat / 5) % 3
+
+		ctx.fillStyle = '#243753'
+		ctx.fillRect(Math.round(snakeX) - px(14), floor - 1, px(28), 2)
+		const shadow = px(21 - 6 * flight)
+		ctx.fillRect(x - shadow, floor - 1, shadow * 2, 2)
+		drawSprite(ctx, art, sprites.snake, snake, Math.round(snakeX) - px(18), floor - px(47), px(36), px(48))
+		drawSprite(ctx, art, sprites.sleigh, santa, x - px(27), y - px(46), px(54), px(48))
+
+		if (beat >= 24 && beat < 51) {
+			const sx = Math.round(snakeX) + px(3)
+			const sy = floor - px(58 - Math.min(6, Math.max(0, beat - 27)))
+			ctx.fillStyle = '#ff4739'
+			ctx.fillRect(sx - 1, sy, 3, px(6))
+			ctx.fillRect(sx - 1, sy + px(8), 3, 2)
+			ctx.fillStyle = '#fff5ba'
+			ctx.fillRect(sx - 1, sy, 1, px(4))
+		}
+		if (flight > 0.4) {
+			for (let i = 0; i < 7; i++) {
+				const t = ((beat + i * 7) % 15) / 15
+				const sx = x + px((i - 3) * (5 + t))
+				const sy = y + 1 + Math.floor(t * px(lift - 1))
+				ctx.fillStyle = t < 0.4 ? '#fff5ba' : '#ffa349'
+				ctx.fillRect(sx, sy, 1, 1)
+				if (t < 0.2) ctx.fillRect(sx - 1, sy, 3, 1)
+			}
+		}
+	}
+
+	// The fox and rabbit lob the star back and forth. It bounces off the penguin's hat.
+	function drawFriends(ctx: CanvasRenderingContext2D, art: HTMLImageElement, left: number, width: number, floor: number, at: number) {
+		const size = Math.min(1, width / 116)
+		const center = Math.round(left + width / 2)
+		const span = Math.min(72, width * 0.335)
+		const beat = at % 144
+		const leg = Math.floor(beat / 36)
+		const progress = (beat % 36) / 36
+		const approaching = leg % 2 === 0
+		const side = leg === 0 || leg === 3 ? -1 : 1
+		const launch = span - 16 * size
+		const x = (offset: number) => Math.round(center + offset)
+		const y = (height: number) => Math.round(floor - height * size)
+		for (let i = 0; i < 3; i++) {
+			const period = i === 1 ? 72 : 144
+			const age = (beat - i * 36 + period) % period
+			const hop = Math.max(0, 1 - (Math.min(age, period - age) / 6) ** 2)
+			const lift = hop * (i === 1 ? 8 : 5)
+			const reach = i === 1 ? 0 : (1 - i) * hop * 3
+			const cx = x((i - 1) * span + reach * size)
+			const idle = Math.floor((at + i * 9) / 6) % 8
+			let pose = [0, 1, 0, 6, 7, 0, 5, 6][idle]
+			if (hop) pose = 3
+			else if (age >= period - 10 || age < 9) pose = 2
+			else if (age < 13) pose = 4
+			const shadow = Math.round((10 - 3 * hop) * size)
+			ctx.fillStyle = '#1f304c'
+			ctx.fillRect(cx - shadow, floor - 1, shadow * 2, 2)
+			drawSprite(ctx, art, sprites.friends, i * 8 + pose,
+				cx - Math.round(24 * size), y(38 + lift), Math.round(48 * size), Math.round(42 * size))
+		}
+
+		// Each leg follows a parabola between two different contact heights.
+		const p = approaching ? progress : 1 - progress
+		const starHeight = (t: number) => y(mix(27, 46, t) + 66 * t * (1 - t))
+		const sx = x(side * launch * (1 - p))
+		const sy = starHeight(p)
+		const radius = Math.max(3, Math.round(4 * size))
+		for (let i = 1; i <= 3; i++) {
+			const q = p + (approaching ? -i : i) / 16
+			if (q <= 0 || q >= 1) continue
+			ctx.fillStyle = i === 1 ? '#ffd06a' : '#bc6e36'
+			ctx.fillRect(x(side * launch * (1 - q)), starHeight(q) + i, 1, 1)
+		}
+		ctx.drawImage(art, 0, 200, 9, 9, sx - radius, sy - radius, radius * 2 + 1, radius * 2 + 1)
+		const flash = beat % 36
+		if (flash < 7) {
+			ctx.fillStyle = flash < 4 ? '#fff9d1' : '#ffae40'
+			for (const sign of [-1, 1]) {
+				ctx.fillRect(sx + sign * (radius + flash), sy - 3, 1, 2)
+				ctx.fillRect(sx + sign * 3, sy - radius - Math.ceil(flash / 2), 2, 1)
+			}
+		}
+	}
+
+	const servingCels = [0, 0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 7, 8, 9, 10, 11, 11, 0, 0, 0, 0, 0, 0]
+
+	type DetailLayout = {
+		floor: number
+		railTop: number
+		left: number
+		right: number
+		gutterStart: number
+		propsLeft: number
+		propsWidth: number
+		sceneLeft: number
+		sceneRight: number
+		compact: boolean
+	}
+
+	function drawHeaderDetails(
+		stage: CanvasRenderingContext2D,
+		image: HTMLImageElement,
+		layout: DetailLayout,
+		time: number,
+	) {
+		const { floor, railTop, left, right, propsLeft, propsWidth, sceneLeft, compact } = layout
+		const height = floor - railTop + 1
+		const width = right - left
+		const hasRail = !compact && height >= 7 && width >= 45
+		const scale = Math.min(1, height / 10)
+
+		function sprite(frame: number, x: number, y: number, size = scale, flip = false) {
+			stage.save()
+			stage.translate(Math.round(x), Math.round(y))
+			if (flip) stage.scale(-1, 1)
+			const { width, height } = sprites.details
+			drawSprite(stage, image, sprites.details, frame, Math.round(-width * size / 2), Math.round(-11 * size),
+				Math.round(width * size), Math.round(height * size))
+			stage.restore()
+		}
+
+		function drawNovelty(frame: number, x: number, size: number) {
+			const { width, height } = sprites.novelties
+			drawSprite(stage, image, sprites.novelties, frame, Math.round(x - width / 2 * size), Math.round(floor - 27 * size),
+				Math.round(width * size), Math.round(height * size))
+		}
+
+		// A pair of chicks chases each other across the sill and shakes snow off the fir.
+		if (hasRail) {
+			stage.save()
+			stage.beginPath()
+			stage.rect(left, railTop, width, height)
+			stage.clip()
+			const tree = right - 42
+			const start = left + 32
+			const shake = (time + 6) % 12
+			const pineFrame = [1, 0, 1, 2, 3][Math.floor(shake * 7)] ?? 0
+			sprite(10 + pineFrame, tree, floor)
+			for (let i = 0; i < 2; i++) {
+				const beat = Math.min(time, 12 - time) - i * 0.19
+				const p = clamp((beat - 0.4) / 5.3)
+				const slide = p > 0.14 && p < 0.83
+				const pose = p === 0 || p === 1 ? 0 : slide ? 4 : 1 + Math.floor(beat * 8) % 2
+				const x = mix(start, tree - 9, ease(p)) - 12 * i
+				sprite(pose, x, floor - 1, scale, time >= 6)
+				if (slide) {
+					stage.fillStyle = '#c4eaf8'
+					stage.fillRect(Math.round(x + (time < 6 ? -9 : 7)), floor - 2 - Math.floor(beat * 12) % 3, 2, 1)
+				}
+			}
+			stage.restore()
+		}
+
+		const gnu = Math.floor(time * 4) % 8
+		const machine = 8 + servingCels[Math.floor((time % 6) * 4)]
+		const desk = 20 + Math.floor(time * 4) % 8
+		const pasture = compact ? propsWidth : sceneLeft - 4
+		const startX = compact ? propsLeft : 0
+		if (pasture >= 56) {
+			const deskSpace = pasture >= 134 ? Math.round(pasture * 0.38) : 0
+			const oxSpace = pasture - deskSpace
+			drawNovelty(gnu, startX + oxSpace / 2, Math.min(2, oxSpace / 48))
+			if (deskSpace) drawNovelty(desk, startX + oxSpace + deskSpace / 2, Math.min(1.3, deskSpace / 48))
+		}
+		if (!compact && propsWidth) drawNovelty(machine, propsLeft + propsWidth / 2, Math.min(1.4, propsWidth / 48))
+	}
+
+	// Actor tracks at 24 fps. Repeated poses share a tile, with the hair baked into each frame.
+	// The bounds are relative to the feet and include both twin-tails.
+	const poses = {
+		fps: 24,
+		x: [
+			[
+				0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 5, 11, 21, 33, 48, 66, 86,
+				108, 133, 159, 188, 218, 249, 282, 316, 350, 385, 421, 457, 492, 527, 562, 595, 628, 659, 689, 717, 743, 767,
+				789, 808, 825, 840, 852, 861, 867, 870, 880, 902, 922, 939, 954, 968, 978, 987, 994, 998, 1000, 1000, 1000, 1000,
+				1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000,
+				1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000,
+				1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 997, 993, 985, 976, 965, 953, 940, 927, 915, 903, 892, 883, 877,
+				872, 870, 870, 870, 870, 870, 870, 870, 870, 870, 870, 870, 870, 870, 870, 870, 870, 870, 870, 870, 870, 870,
+				870, 870, 870, 870, 870, 870, 870, 870, 870, 870, 870, 870, 870, 870, 870, 870, 870, 870, 870, 870, 870, 870,
+				870, 843, 814, 788, 766, 747, 731, 719, 711, 705, 704, 704, 704, 704, 704, 704, 704, 704, 704, 704, 704, 704,
+				704, 704, 704, 704, 704, 704, 704, 704, 704, 703, 701, 697, 692, 686, 679, 670, 660, 649, 637, 623, 609, 593,
+				577, 559, 541, 522, 503, 483, 462, 441, 420, 398, 376, 354, 333, 311, 289, 268, 246, 226, 206, 186, 167, 149,
+				131, 114, 99, 84, 70, 58, 46, 36, 27, 19, 13, 8, 4, 1, 0, 0, 0, 0, 0, 0, 0, 0,
+				0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+				0, 0,
+			],
+			[
+				0, 0, 0, 0, 1, 5, 13, 25, 40, 58, 80, 103, 130, 158, 187, 217, 248, 280, 310, 340, 369, 396,
+				421, 443, 463, 479, 492, 502, 507, 509, 513, 526, 547, 574, 607, 645, 684, 723, 761, 796, 825, 847, 862, 868,
+				885, 905, 922, 938, 952, 965, 975, 984, 991, 996, 999, 1000, 998, 991, 977, 959, 937, 912, 884, 855, 826, 799,
+				774, 753, 736, 724, 718, 722, 734, 746, 758, 770, 782, 794, 807, 819, 831, 843, 855, 867, 879, 891, 903, 915,
+				927, 939, 951, 963, 975, 987, 999, 973, 948, 927, 910, 898, 890, 887, 887, 887, 887, 887, 887, 887, 887, 887,
+				887, 887, 887, 887, 887, 887, 887, 887, 887, 887, 887, 887, 887, 887, 887, 887, 887, 887, 887, 887, 887, 887,
+				887, 887, 887, 887, 887, 887, 884, 878, 869, 857, 844, 829, 813, 798, 785, 773, 764, 757, 755, 755, 755, 755,
+				755, 755, 755, 755, 755, 755, 755, 755, 755, 755, 755, 755, 755, 755, 755, 755, 755, 755, 755, 755, 755, 755,
+				755, 755, 755, 740, 709, 681, 655, 633, 615, 599, 586, 577, 570, 567, 566, 566, 566, 566, 566, 566, 566, 566,
+				566, 566, 566, 566, 566, 566, 566, 566, 566, 566, 566, 566, 566, 565, 562, 559, 555, 550, 544, 537, 529, 520,
+				510, 500, 489, 477, 464, 451, 437, 423, 408, 393, 377, 361, 344, 328, 311, 294, 278, 261, 244, 227, 211, 195,
+				179, 164, 149, 134, 120, 106, 94, 81, 70, 59, 49, 40, 32, 25, 18, 13, 8, 5, 2, 1, 0, 0,
+				0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+				0, 0,
+			],
+		],
+		lift: [
+			[
+				0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+				0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 16, 31, 41, 48,
+				50, 48, 42, 32, 18, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+				0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+				0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 19, 43,
+				63, 79, 92, 102, 107, 110, 109, 104, 96, 85, 70, 51, 29, 3, 0, 0, 0, 0, 0, 0, 0, 0,
+				0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+				0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+				12, 32, 47, 58, 66, 70, 69, 65, 57, 45, 30, 10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+				0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 9, 24, 36, 44, 49, 50, 48, 42, 33,
+				21, 5, 0, 0, 0, 0, 3, 22, 37, 48, 55, 59, 60, 56, 50, 39, 25, 7, 0, 0, 0, 11,
+				30, 46, 58, 68, 75, 79, 80, 78, 73, 65, 54, 40, 23, 3, 0, 0, 0, 0, 0, 0, 0, 0,
+				0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+				0, 0,
+			],
+			[
+				0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+				0, 0, 0, 0, 0, 0, 0, 0, 0, 16, 42, 64, 80, 92, 98, 100, 97, 88, 75, 57, 34, 6,
+				0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 10, 27, 41, 51, 57, 60,
+				59, 54, 45, 32, 16, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+				0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+				0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 7, 27, 44, 56,
+				65, 69, 70, 67, 60, 49, 34, 15, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+				0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+				0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+				0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 16, 50, 78, 99, 112, 119,
+				119, 112, 98, 77, 49, 14, 0, 0, 0, 0, 10, 38, 61, 79, 91, 98, 100, 96, 87, 73, 53, 28,
+				0, 0, 0, 24, 55, 81, 101, 116, 126, 130, 129, 122, 110, 93, 70, 42, 9, 5, 19, 31, 40, 46,
+				49, 50, 48, 43, 35, 25, 11, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+				0, 0,
+			],
+		],
+		steps: [
+			0, 0, 0, 0, 0, 0, 0, 0, 0, -1, -1, -2, -3, -3, -4, -4, -5, -5, -6, -6, -6, -6,
+			-6, -6, -7, -7, -8, -8, -9, -9, -10, -10, -11, -11, -11, -11, -11, -10, -10, -9, -8, -7, -7, -6,
+			-5, -5, -5, -5, -5, -4, -4, -4, -3, -3, -2, -1, -1, -1, 0, 0, 0, 0, 0, 0, 0, 0,
+			0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, -2, -4, -7,
+			-10, -13, -14, -13, -11, -8, -5, -2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+			-1, -3, -6, -9, -12, -12, -12, -13, -14, -15, -17, -19, -20, -22, -23, -24, -25, -25, -25, -26, -26, -27,
+			-28, -29, -30, -31, -31, -31, -30, -29, -28, -26, -25, -23, -22, -21, -21, -21, -20, -18, -16, -13, -11, -8,
+			-5, -3, -1, 0, 0, 0, 0, 0, 0, 0, 0, 0, -1, -3, -5, -7, -8, -8, -7, -7, -6, -4,
+			-3, -2, -1, 0, 0, -3, -9, -12, -12, -10, -8, -5, -3, -1, 0, 0, 0, 0, 0, 0, 0, 0,
+			0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+			0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+			0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, -2, -3, -5, -7,
+			-8, -9, -9, -7, -5, -3, -1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+			0, 0,
+		],
+		tiles: [
+			0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 2, 2, 2, 2, 2, 3,
+			4, 4, 4, 5, 5, 5, 6, 6, 6, 6, 6, 6, 6, 6, 6, 5, 5, 5, 3, 3,
+			7, 8, 9, 10, 10, 10, 9, 11, 12, 5, 6, 6, 6, 6, 6, 6, 6, 1, 1, 0,
+			0, 13, 14, 14, 2, 2, 2, 2, 2, 2, 2, 15, 16, 16, 17, 17, 17, 18, 18, 18,
+			18, 18, 19, 20, 21, 21, 22, 22, 23, 23, 24, 24, 24, 24, 24, 25, 25, 0, 1, 1,
+			1, 1, 1, 1, 1, 1, 1, 0, 12, 26, 27, 28, 29, 29, 30, 30, 30, 30, 29, 31,
+			32, 26, 33, 1, 34, 34, 34, 34, 34, 34, 34, 35, 0, 0, 2, 2, 2, 2, 2, 2,
+			2, 2, 2, 0, 0, 0, 1, 1, 18, 17, 17, 17, 17, 17, 17, 15, 15, 15, 36, 37,
+			37, 22, 22, 22, 22, 23, 23, 25, 25, 25, 38, 38, 38, 38, 38, 1, 39, 33, 40, 41,
+			42, 43, 44, 44, 44, 45, 46, 7, 3, 3, 3, 0, 0, 0, 1, 1, 1, 1, 1, 1,
+			1, 1, 1, 0, 0, 0, 47, 47, 47, 47, 47, 48, 49, 50, 50, 51, 51, 51, 52, 53,
+			54, 55, 56, 56, 56, 56, 56, 57, 58, 51, 59, 60, 60, 60, 59, 50, 49, 61, 62, 63,
+			63, 64, 53, 52, 65, 66, 67, 67, 67, 66, 66, 68, 51, 69, 70, 47, 62, 3, 3, 2,
+			2, 2, 2, 0, 0, 0, 1, 71, 71, 71, 71, 1, 1, 1, 1, 0, 0, 0, 2, 2,
+			2, 2, 2, 2, 2, 2, 2, 0, 72, 73, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82,
+			83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102,
+			103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122,
+			123, 123, 124, 125, 125, 126, 127, 128, 129, 130, 131, 132, 133, 133, 134, 135, 136, 137, 138, 139,
+			140, 141, 142, 143, 144, 144, 72, 145, 145, 146, 145, 145, 147, 148, 149, 150, 151, 152, 83, 90,
+			153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172,
+			173, 174, 175, 176, 177, 178, 179, 180, 181, 182, 85, 183, 184, 185, 186, 187, 188, 189, 190, 191,
+			192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211,
+			212, 213, 214, 215, 216, 217, 218, 219, 220, 221, 222, 223, 224, 225, 226, 226, 227, 228, 229, 230,
+			231, 231, 232, 156, 156, 233, 234, 235, 236, 237, 237, 238, 239, 240, 241, 242, 153, 243, 244, 245,
+			246, 247, 248, 249, 250, 251, 252, 253, 254, 255, 256, 257, 258, 259, 260, 261, 262, 263, 264, 265,
+			266, 267, 268, 269, 270, 271, 272, 273, 274, 272, 275, 276, 277, 278, 279, 280, 281, 282, 283, 284,
+			285, 286, 287, 288, 289, 290, 291, 292, 293, 294, 295, 296, 297, 298, 299, 300, 301, 302, 303, 304,
+			305, 306, 307, 308, 309, 310, 311, 312, 313, 314, 315, 316, 317, 318, 319, 320, 321, 322, 323, 324,
+			325, 326, 327, 328, 329, 330, 121, 122, 121, 121, 72, 145, 145, 146, 145, 145,
+		],
+		bounds: [
+			[-22, -40, 23, 1], [-22, -40, 23, 1], [-22, -40, 23, 1], [-22, -40, 27, 1], [-23, -39, 26, 1],
+			[-25, -39, 24, 1], [-27, -38, 24, 1], [-27, -39, 24, 1], [-27, -39, 24, 1], [-30, -38, 38, 1],
+			[-30, -39, 39, 1], [-30, -39, 39, 1], [-28, -38, 39, 1], [-28, -39, 39, 1], [-28, -39, 39, 1],
+			[-34, -38, 37, 1], [-34, -39, 37, 1], [-28, -39, 39, 1], [-28, -38, 39, 1], [-28, -39, 39, 1],
+			[-30, -39, 39, 1], [-30, -38, 39, 1], [-30, -39, 39, 1], [-34, -39, 37, 1], [-34, -38, 37, 1],
+			[-34, -39, 37, 1], [-28, -39, 39, 1], [-28, -38, 39, 1], [-28, -36, 39, 1], [-27, -35, 39, 1],
+			[-28, -36, 38, 1], [-40, -42, 38, -1], [-40, -44, 38, -4], [-41, -45, 37, -7], [-31, -49, 34, -9],
+			[-31, -50, 34, -11], [-31, -50, 34, -12], [-31, -51, 34, -12], [-33, -51, 35, -12], [-33, -49, 35, -11],
+			[-32, -49, 36, -9], [-32, -46, 36, -7], [-31, -41, 37, -3], [-31, -38, 31, 0], [-29, -35, 33, 1],
+			[-27, -36, 35, 1], [-24, -37, 31, 1], [-24, -39, 31, 1], [-24, -40, 31, 1], [-24, -40, 31, 1],
+			[-22, -40, 27, 1], [-22, -40, 27, 1], [-22, -40, 27, 1], [-22, -40, 27, 1], [-22, -40, 27, 1],
+			[-31, -40, 25, 1], [-31, -40, 25, 1], [-33, -35, 23, 1], [-33, -35, 23, 1], [-34, -37, 22, 1],
+			[-38, -39, 29, 0], [-37, -43, 30, -3], [-35, -45, 30, -5], [-34, -45, 31, -6], [-34, -47, 31, -8],
+			[-34, -47, 31, -8], [-35, -46, 33, -8], [-35, -46, 33, -7], [-36, -45, 32, -5], [-36, -42, 32, -3],
+			[-31, -40, 31, -2], [-32, -36, 30, 1], [-33, -33, 29, 1], [-31, -36, 25, 1], [-31, -38, 25, 1],
+			[-31, -40, 25, 1], [-31, -40, 25, 1], [-31, -40, 25, 1], [-22, -40, 23, 1], [-22, -40, 23, 1],
+			[-22, -40, 23, 1], [-22, -40, 23, 1], [-22, -40, 23, 1], [-22, -40, 23, 1], [-24, -38, 27, 1],
+			[-26, -39, 25, 1], [-30, -39, 38, 1], [-30, -38, 38, 1], [-30, -39, 39, 1], [-30, -39, 39, 1],
+			[-28, -38, 39, 1], [-28, -39, 39, 1], [-28, -39, 39, 1], [-38, -38, 22, 1], [-36, -38, 24, 1],
+			[-35, -38, 25, 1], [-41, -37, 27, 1], [-41, -36, 27, 1], [-40, -37, 28, 1], [-34, -38, 26, 1],
+			[-33, -38, 27, 1], [-33, -38, 27, 1], [-22, -37, 34, 1], [-22, -37, 34, 1], [-23, -38, 33, 1],
+			[-23, -38, 33, 1], [-24, -39, 32, 1], [-35, -39, 32, 1], [-36, -40, 31, 1], [-36, -40, 31, 1],
+			[-25, -40, 35, 1], [-25, -40, 35, 1], [-25, -40, 35, 1], [-28, -39, 26, 1], [-30, -38, 24, 1],
+			[-30, -39, 38, 1], [-30, -39, 38, 1], [-30, -38, 38, 1], [-30, -39, 39, 1], [-30, -39, 39, 1],
+			[-30, -38, 39, 1], [-28, -39, 39, 1], [-28, -39, 39, 1], [-34, -38, 37, 1], [-34, -39, 37, 1],
+			[-34, -36, 37, 1], [-27, -33, 39, 1], [-39, -37, 39, 1], [-40, -41, 38, 0], [-40, -42, 38, -3],
+			[-41, -45, 37, -5], [-31, -47, 34, -7], [-31, -46, 34, -8], [-30, -48, 35, -9], [-31, -48, 37, -9],
+			[-30, -49, 38, -9], [-29, -48, 39, -7], [-29, -46, 39, -6], [-28, -44, 40, -3], [-27, -40, 35, -1],
+			[-27, -37, 35, 1], [-27, -35, 35, 1], [-27, -37, 31, 1], [-27, -38, 31, 1], [-25, -38, 33, 1],
+			[-28, -39, 28, 1], [-34, -39, 22, 1], [-34, -38, 22, 1], [-34, -39, 22, 1], [-43, -39, 22, 1],
+			[-43, -38, 22, 1], [-43, -39, 22, 1], [-43, -39, 24, 1], [-43, -38, 24, 1], [-43, -38, 25, 1],
+			[-43, -38, 25, 1], [-32, -36, 24, 1], [-32, -37, 24, 1], [-30, -36, 26, 1], [-23, -36, 33, 1],
+			[-23, -38, 33, 1], [-24, -39, 32, 1], [-24, -39, 32, 1], [-36, -40, 31, 1], [-36, -40, 31, 1],
+			[-36, -40, 31, 1], [-25, -40, 35, 1], [-25, -40, 35, 1], [-25, -40, 35, 1], [-25, -40, 35, 1],
+			[-27, -40, 27, 1], [-27, -40, 27, 1], [-27, -40, 27, 1], [-27, -40, 27, 1], [-35, -39, 25, 1],
+			[-35, -38, 25, 1], [-35, -38, 25, 1], [-41, -37, 27, 1], [-41, -36, 27, 1], [-41, -37, 27, 1],
+			[-35, -38, 25, 1], [-35, -39, 25, 1], [-35, -39, 25, 1], [-29, -38, 39, 1], [-30, -39, 38, 1],
+			[-30, -39, 38, 1], [-30, -38, 39, 1], [-30, -39, 39, 1], [-28, -39, 39, 1], [-28, -38, 39, 1],
+			[-28, -39, 39, 1], [-34, -39, 37, 1], [-34, -38, 37, 1], [-30, -39, 39, 1], [-30, -39, 39, 1],
+			[-30, -38, 39, 1], [-28, -39, 39, 1], [-28, -39, 39, 1], [-28, -38, 39, 1], [-34, -39, 37, 1],
+			[-34, -39, 37, 1], [-34, -38, 37, 1], [-28, -39, 39, 1], [-28, -39, 39, 1], [-28, -38, 39, 1],
+			[-30, -39, 39, 1], [-30, -39, 39, 1], [-30, -38, 38, 1], [-30, -39, 38, 1], [-30, -39, 38, 1],
+			[-27, -38, 28, 1], [-27, -36, 28, 1], [-29, -35, 27, 1], [-30, -36, 26, 1], [-31, -42, 25, -1],
+			[-41, -46, 26, -5], [-40, -49, 27, -9], [-40, -52, 27, -11], [-37, -53, 28, -13], [-37, -54, 28, -14],
+			[-37, -54, 28, -14], [-37, -53, 28, -13], [-39, -52, 29, -11], [-39, -49, 29, -9], [-40, -45, 28, -5],
+			[-35, -39, 27, 0], [-34, -36, 28, 1], [-33, -35, 29, 1], [-36, -35, 39, 1], [-37, -38, 38, 1],
+			[-42, -41, 25, 0], [-41, -45, 26, -4], [-40, -47, 27, -7], [-39, -50, 29, -9], [-38, -51, 30, -11],
+			[-38, -52, 30, -12], [-38, -52, 30, -12], [-28, -52, 28, -12], [-29, -51, 27, -11], [-29, -48, 27, -8],
+			[-30, -46, 26, -5], [-34, -42, 28, -3], [-35, -36, 27, 1], [-36, -33, 39, 1], [-37, -36, 38, 1],
+			[-38, -40, 37, -1], [-38, -45, 35, -5], [-38, -48, 35, -7], [-36, -51, 37, -11], [-38, -54, 37, -14],
+			[-37, -55, 38, -15], [-37, -55, 38, -15], [-37, -55, 38, -15], [-37, -54, 38, -14], [-35, -53, 27, -12],
+			[-35, -50, 27, -10], [-36, -48, 26, -7], [-36, -44, 26, -4], [-35, -39, 27, 0], [-35, -36, 27, 1],
+			[-35, -38, 27, -1], [-35, -40, 36, -2], [-35, -43, 36, -3], [-35, -45, 36, -4], [-32, -47, 28, -7],
+			[-32, -47, 28, -7], [-32, -47, 28, -7], [-33, -46, 27, -5], [-25, -45, 27, -5], [-26, -43, 26, -2],
+			[-26, -40, 26, -1], [-31, -37, 25, 1], [-31, -35, 25, 1], [-31, -37, 25, 1], [-31, -38, 25, 1],
+			[-27, -40, 31, 1], [-27, -40, 31, 1], [-27, -40, 31, 1], [-22, -40, 27, 1], [-22, -40, 27, 1],
+			[-22, -40, 27, 1], [-22, -40, 27, 1], [-22, -40, 23, 1], [-22, -40, 23, 1], [-22, -40, 23, 1],
+			[-22, -40, 23, 1], [-22, -40, 23, 1], [-22, -40, 23, 1],
+		],
+	}
+
+	const canvas = document.querySelector<HTMLCanvasElement>('.winter-stage')
+	if (canvas) void mountWinterStage(canvas).catch(() => {})
+</script>

@@ -2,6 +2,7 @@
 import { nav, navExternal, site } from '@/consts'
 import { getImage } from 'astro:assets'
 import logo from '../../public/logo.png'
+import WinterHeader from './winter-header/WinterHeader.astro'
 
 const navLogo = await getImage({ src: logo, width: 62, height: 62, format: 'webp' })
 const path = Astro.url.pathname
@@ -10,6 +11,7 @@ const isActive = (href: string) => path === href || path.startsWith(`${href}/`)
 ---
 
 <header id="site-header" class="sticky top-0 z-30 border-b border-(--color-line) bg-(--color-bg)/95 backdrop-blur-sm">
+	<WinterHeader />
 	<nav id="nav-row" class="container-tight flex items-center justify-between gap-4" aria-label="Primary navigation">
 		<a href="/" class="nav-brand flex items-center gap-2 text-(--color-fg) hover:text-(--color-fg-dim) transition-colors" aria-label={`${site.short} home`}>
 			<img src={navLogo.src} alt="" class="h-7 w-7" width="28" height="28" />
@@ -98,7 +100,7 @@ const isActive = (href: string) => path === href || path.startsWith(`${href}/`)
 
 <style>
 	#site-header { container-type: inline-size; }
-	#nav-row { padding-block: 10px; }
+	#nav-row { position: relative; padding-block: 10px; }
 	.nav-desktop .nav-join { min-height: 36px; padding-block: 0.3rem; }
 	.nav-desktop { display: none; }
 	.nav-brand { min-width: 0; }

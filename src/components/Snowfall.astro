@@ -37,7 +37,8 @@
 <script>
 	const flakeCount = 56
 	const compactFlakeCount = 28
-	const spriteSize = 21
+	const spriteSize = 25
+	const maskScale = 2
 	const turnFrames = 56
 	const frameInterval = 1000 / 60
 	const centerDepth = 1.15
@@ -52,26 +53,31 @@
 	}
 
 	function drawSnowflakeMask(ctx: CanvasRenderingContext2D, size: number) {
-		const radius = 6.5 + Math.random() * 1.4
-		const branches = 1 + Math.floor(Math.random() * 3)
-		const spread = 1.25 + Math.random() * 1.65
-		const sweep = 0.7 + Math.random() * 1.35
-		const ring = Math.random() < 0.35 ? radius * 0.31 : 0
+		// Space the forks apart so the gaps survive tilting and downsampling.
+		const radius = 9.5 + Math.random() * 1.25
+		const joint = radius * (0.48 + Math.random() * 0.18)
+		const spread = 2 + Math.random() * 1.4
+		const sweep = 1.5 + Math.random() * 1.6
+		const ring = Math.random() < 0.45 ? 2.5 + Math.random() * 1.3 : 0
+		const tip = Math.random() < 0.4
 		ctx.resetTransform()
 		ctx.clearRect(0, 0, size, size)
 		ctx.translate(size / 2, size / 2)
+		ctx.scale(maskScale, maskScale)
 		ctx.strokeStyle = '#fff'
-		ctx.lineWidth = 0.95 + Math.random() * 0.65
+		ctx.lineWidth = 1.56 + Math.random() * 0.45
+		ctx.lineCap = 'round'
+		ctx.rotate(Math.random() * Math.PI / 3)
 		ctx.beginPath()
 		for (let arm = 0; arm < 6; arm++) {
 			ctx.moveTo(0, 0)
 			ctx.lineTo(0, -radius)
-			for (let branch = 0; branch < branches; branch++) {
-				const joint = radius * (0.34 + 0.46 * (branch + 1) / (branches + 1))
-				const tip = joint + sweep
-				ctx.moveTo(-spread, -tip)
-				ctx.lineTo(0, -joint)
-				ctx.lineTo(spread, -tip)
+			ctx.moveTo(-spread, -joint - sweep)
+			ctx.lineTo(0, -joint)
+			ctx.lineTo(spread, -joint - sweep)
+			if (tip) {
+				ctx.moveTo(-1.15, 0.8 - radius)
+				ctx.lineTo(1.15, 0.8 - radius)
 			}
 			if (ring) {
 				ctx.moveTo(0, -ring)
@@ -100,7 +106,7 @@
 		await new Promise<void>(resolve => requestAnimationFrame(() => window.setTimeout(resolve, 0)))
 		if (!canPrepare()) return
 
-		const size = 17
+		const size = (spriteSize - 2) * maskScale + 1
 		const canvas = document.createElement('canvas')
 		canvas.width = canvas.height = size
 		const ctx = canvas.getContext('2d', { willReadFrequently: true })
@@ -114,7 +120,7 @@
 		if (masks.size < count) return null
 		const variants = Array.from(masks.values())
 
-		const halfThickness = 1.8
+		const halfThickness = 0.85
 		const atlasCanvas = document.createElement('canvas')
 		atlasCanvas.width = spriteSize * turnFrames
 		atlasCanvas.height = spriteSize * count
@@ -133,7 +139,7 @@
 			const angle = frame * (2 * Math.PI / turnFrames)
 			const sin = Math.sin(angle)
 			const cos = Math.cos(angle)
-			const tilt = 1.9 * sin ** 3
+			const tilt = 1.21 * sin ** 5
 			const faceScale = Math.cos(tilt)
 			const tiltSin = Math.sin(tilt)
 			const face = tiltSin * Math.sign(faceScale)
@@ -146,23 +152,23 @@
 				for (let x = 0; x < spriteSize; x++) {
 					const dx = x - (spriteSize - 1) / 2
 					const dy = y - (spriteSize - 1) / 2
-					const column = Math.floor(dx * cos + dy * sin + size / 2)
+					const column = Math.floor(maskScale * (dx * cos + dy * sin) + size / 2)
 					if (column < 0 || column >= size) continue
 
 					// Walk the ray through the extruded pixels from the nearest face.
 					const height = dy * cos - dx * sin
-					const front = Math.floor((height + edge) / faceScale + size / 2)
-					const back = Math.floor((height - edge) / faceScale + size / 2)
+					const front = Math.floor(maskScale * (height + edge) / faceScale + size / 2)
+					const back = Math.floor(maskScale * (height - edge) / faceScale + size / 2)
 					const first = Math.max(-1, Math.min(size, front))
 					const last = Math.max(-1, Math.min(size, back))
 					const direction = first <= last ? 1 : -1
 
 					const highlight = Math.max(0, 1 - ((dx - 2) ** 2 + (dy + 3) ** 2) / 75)
-					const faceTone = 208 + 36 * faceLight.diffuse + 50 * faceLight.specular * highlight
-					const sideTone = 128 + 36 * sideLight.diffuse + 50 * sideLight.specular * highlight
+					const faceTone = 175 + 65 * faceLight.diffuse + 76 * faceLight.specular * highlight
+					const sideTone = 95 + 54 * sideLight.diffuse + 50 * sideLight.specular * highlight
 					const dither = (bayer[(y % 4) * 4 + x % 4] + 0.5) / 16
-					const faceShade = Math.min(255, 16 * Math.floor(faceTone / 16 + dither))
-					const sideShade = Math.min(255, 16 * Math.floor(sideTone / 16 + dither))
+					const faceShade = Math.min(255, 48 * Math.floor(faceTone / 48 + dither))
+					const sideShade = Math.min(255, 48 * Math.floor(sideTone / 48 + dither))
 					for (let variant = 0; variant < count; variant++) {
 						const solid = variants[variant]
 						for (let row = first; (last - row) * direction >= 0; row += direction) {
@@ -170,7 +176,9 @@
 
 							const shade = row === front ? faceShade : sideShade
 							const offset = ((variant * spriteSize + y) * atlas.width + frame * spriteSize + x) * 4
-							atlas.data[offset] = atlas.data[offset + 1] = atlas.data[offset + 2] = shade
+							atlas.data[offset] = shade
+							atlas.data[offset + 1] = shade + 10
+							atlas.data[offset + 2] = shade + 20
 							atlas.data[offset + 3] = 255
 							break
 						}
@@ -226,7 +234,7 @@
 					x: (Math.random() - 0.5) * viewWidth * z,
 					y: (Math.random() - 0.5) * viewHeight * z,
 					z,
-					size: isPowder ? 0.8 + Math.random() * 1.5 : 20 + Math.random() * 8,
+					size: isPowder ? 1 + Math.random() * 1.65 : 23 + Math.random() * 10,
 					fall: isPowder ? 0.014 + Math.random() * 0.024 : 0.034 + Math.random() * 0.03,
 					turn: Math.random() * turnFrames,
 					spin: (Math.random() < 0.5 ? -1 : 1) * (4 + Math.random() * 5),
@@ -239,6 +247,7 @@
 			if (!ctx || !atlas) return
 			const { width, height } = canvas
 			const unit = Math.min(width, height)
+			const flakeScale = Math.min(1, 0.8 + 0.2 * width / (800 * pixelRatio))
 			const gust = 0.85 + 0.25 * Math.sin(time * 0.59)
 			ctx.clearRect(0, 0, width, height)
 			ctx.fillStyle = '#eef6ff'
@@ -254,19 +263,22 @@
 					p.z += delta * gust * 0.6 * (targetDepth - p.z)
 
 					const perspective = 1 / p.z
-					const size = Math.max(1, Math.round(p.size * perspective * pixelRatio))
+					const isPowder = p.sprite === -1
+					const size = Math.max(1, Math.round(p.size * perspective * pixelRatio * (isPowder ? 1 : flakeScale)))
 					const margin = (size / 2 + 1) / unit
 					p.x = wrap(p.x, (viewWidth / 2 + margin) * p.z)
 					p.y = wrap(p.y, (viewHeight / 2 + margin) * p.z)
 					const x = width / 2 + unit * p.x * perspective
 					const y = height / 2 + unit * p.y * perspective
-					const isPowder = p.sprite === -1
-					ctx.globalAlpha = isPowder ? 0.12 + 0.16 * perspective : 0.26 + 0.32 * perspective
 					const left = Math.round(x - size / 2)
 					const top = Math.round(y - size / 2)
 					if (isPowder) {
+						ctx.globalAlpha = 0.16 + 0.21 * perspective
 						ctx.fillRect(left, top, size, size)
 					} else {
+						// Keep the page's central reading area quieter than its margins.
+						const edge = Math.min(1, Math.abs(x / width - 0.5) * 2.8)
+						ctx.globalAlpha = (0.12 + 0.5 * perspective) * (0.46 + 0.54 * edge * edge)
 						p.turn = (p.turn + delta * p.spin + turnFrames) % turnFrames
 						ctx.drawImage(atlas, Math.floor(p.turn) * spriteSize, p.sprite * spriteSize,
 							spriteSize, spriteSize, left, top, size, size)
@@ -351,7 +363,7 @@
 			}
 			if (!atlas) return
 			if (paused) resize(flakes.length, powder.length)
-			else resize(Math.min(count, atlas.height / spriteSize), compact ? 76 : 144)
+			else resize(Math.min(count, atlas.height / spriteSize), compact ? 94 : 228)
 			canvas.toggleAttribute('data-ready', true)
 			toggle.hidden = false
 
